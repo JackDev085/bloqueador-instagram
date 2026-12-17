@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bloqueador Instagram</string>
+    <string name="app_version">Versão %1$s</string>
+    <string name="accessibility_service_label">Bloqueador Instagram</string>
+    <string name="accessibility_service_description">Detecta a tela de Reels do Instagram para bloquear e mostra o tempo da sessão atual no topo da tela. O serviço só lê a janela do Instagram e só procura pela aba de Reels; nada é enviado para lugar nenhum.</string>
+
+    <string name="main_description">Este app bloqueia o Reels do Instagram: ao abrir um Reels, aparece uma mensagem e o Instagram volta para a página inicial (o feed). Enquanto o Instagram estiver aberto, um timer no topo mostra o tempo da sessão atual.</string>
+    <string name="blocking_switch_label">Bloqueio de Reels ativado</string>
+    <string name="status_service_on">Serviço de acessibilidade: ativo</string>
+    <string name="status_service_off">Serviço de acessibilidade: desativado</string>
+    <string name="status_overlay_on">Sobreposição: permitida</string>
+    <string name="status_overlay_off">Sobreposição: não permitida</string>
+    <string name="btn_accessibility">Ativar serviço de acessibilidade</string>
+    <string name="btn_overlay">Permitir exibir sobre outros apps</string>
+    <string name="session_time_label">Tempo da sessão atual no Instagram:</string>
+    <string name="session_time_empty">--:--:--</string>
+    <string name="main_hint">Para funcionar, o app precisa de duas coisas: o serviço de acessibilidade ativado (é ele que detecta o Reels) e a permissão de sobreposição (é ela que mostra o timer no topo). Sem a sobreposição, o bloqueio continua funcionando, mas o timer não aparece.</string>
+
+    <string name="timer_prefix">Instagram nesta sessão:</string>
+    <string name="block_message">Reels bloqueado. Você escolheu passar menos tempo aqui.</string>
+    <string name="block_home_button">Voltar para o início</string>
+
+    <string name="update_label">Atualizações</string>
+    <string name="update_status_idle">Toque em "Buscar atualizações" para ver se há uma versão nova.</string>
+    <string name="btn_check_update">Buscar atualizações</string>
+    <string name="update_internet_note">A internet só é usada quando você toca em "Buscar atualizações", para consultar as releases no GitHub. O app não envia nenhum dado.</string>
+    <string name="update_checking">Verificando atualizações…</string>
+    <string name="update_up_to_date">Você já está na versão mais recente (%1$s).</string>
+    <string name="update_available">Nova versão %1$s disponível. Baixando…</string>
+    <string name="update_installing">Download concluído. Abrindo o instalador…</string>
+    <string name="update_no_release">Ainda não há nenhuma atualização publicada.</string>
+    <string name="update_no_apk">A versão %1$s existe, mas a release não tem APK para baixar.</string>
+    <string name="update_error">Não foi possível verificar agora. Confira a conexão e tente de novo.</string>
+</resources>

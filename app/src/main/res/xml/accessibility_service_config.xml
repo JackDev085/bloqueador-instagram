@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuração do serviço de acessibilidade.
+  Sem restrição de pacotes (sem android:packageNames): o serviço precisa
+  receber os eventos de mudança de janela de OUTROS apps também, para saber
+  quando o Instagram sai do primeiro plano e zerar o timer da sessão.
+  O código só lê a janela ativa quando o pacote é o Instagram, e só procura
+  pelos sinais do visualizador de Reels — nenhum conteúdo de outros apps é lido.
+  typeViewClicked e typeViewSelected são para o bloqueio instantâneo: quando o
+  usuário toca na aba Reels (ou ela é selecionada), o bloqueio dispara na hora,
+  antes de a tela terminar de abrir.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewSelected"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="100" />

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Caminhos que o FileProvider pode compartilhar: só o APK baixado pelo
+     botão "Buscar atualizações", dentro do cache privado do app. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
