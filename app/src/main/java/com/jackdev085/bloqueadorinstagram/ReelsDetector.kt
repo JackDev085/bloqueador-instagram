@@ -6,6 +6,15 @@ import android.view.accessibility.AccessibilityNodeInfo
 /**
  * Heurística para identificar o visualizador de Reels do Instagram.
  *
+ * (v0.1.5) Dois ajustes vindos do teste no aparelho:
+ * - Os rótulos das abas passam a ser comparados também por prefixo
+ *   ("Search and Explore", "Messages, 10 unread"…): com a igualdade
+ *   exata o veto não reconhecia a aba Buscar nem a aba de mensagens com
+ *   contador de não lidas, e a mensagem de bloqueio aparecia ali.
+ * - [isReelsTabNode] não olha mais os "irmãos" da aba (a subárvore dos
+ *   ancestrais), o que fazia qualquer toque na barra inferior parecer um
+ *   toque na aba Reels.
+ *
  * (v0.1.4) Regra do Jack: o bloqueio SÓ dispara quando o ícone do Reels
  * estiver ativado na barra inferior E o visualizador estiver de fato
  * aberto. E, por ativação, a mensagem aparece APENAS UMA VEZ.
@@ -125,28 +134,33 @@ object ReelsDetector {
     }
 
     /**
-     * Verdadeiro se o nó tocado/selecionado é a aba "Reels". Procura o
-     * rótulo no próprio nó, na subárvore dele (a descrição pode estar no
-     * ícone, filho da aba) e nos ancestrais até 5 níveis (com a
-     * subárvore de cada um). Não recicla o nó recebido (ele é do
-     * chamador); recicla os nós que obtém.
+     * Verdadeiro se o nó tocado/selecionado é a aba "Reels" da barra
+     * inferior. Só vale a própria aba: o nó em si, um descendente dele
+     * (o rótulo pode estar no ícone, filho da aba) ou um ancestral
+     * próximo que seja a própria aba (o nó tocado é o ícone). Nunca olha
+     * os "irmãos": a subárvore dos ancestrais contém as outras abas, e
+     * por isso qualquer toque na barra inferior (ou em qualquer item
+     * dentro do mesmo contêiner) parecia um toque na aba Reels. Um nó
+     * contêiner que tenha a aba Reels junto com outras abas também não
+     * conta. Não recicla o nó recebido (ele é do chamador); recicla os
+     * nós que obtém.
      */
     fun isReelsTabNode(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
         if (isReelsTab(node)) return true
-        if (subtreeHasReelsLabel(node, 3)) return true
+        val ownDescription = node.contentDescription?.toString()
+        if (ownDescription != null && labelMatches(ownDescription, OTHER_TAB_LABELS)) {
+            return false
+        }
+        if (subtreeIsOnlyReelsTab(node, 2)) return true
         var current: AccessibilityNodeInfo? = try {
             node.parent
         } catch (_: Exception) {
             null
         }
         var depth = 0
-        while (current != null && depth < 5) {
+        while (current != null && depth < 3) {
             if (isReelsTab(current)) {
-                current.recycle()
-                return true
-            }
-            if (subtreeHasReelsLabel(current, 2)) {
                 current.recycle()
                 return true
             }
@@ -162,21 +176,42 @@ object ReelsDetector {
         return false
     }
 
-    /** Procura um nó com o rótulo "Reels" na subárvore (até maxDepth níveis). */
-    private fun subtreeHasReelsLabel(node: AccessibilityNodeInfo, maxDepth: Int): Boolean {
-        if (maxDepth <= 0) return false
+    /** Rótulos de abas encontrados numa varredura de subárvore. */
+    private class TabLabelScan {
+        var reels = false
+        var other = false
+    }
+
+    /**
+     * Verdadeiro se a subárvore (até maxDepth níveis) tem a aba "Reels" e
+     * nenhuma outra aba — ou seja, é a própria aba (ou o ícone dela) e não
+     * um contêiner da barra inteira.
+     */
+    private fun subtreeIsOnlyReelsTab(node: AccessibilityNodeInfo, maxDepth: Int): Boolean {
+        val scan = TabLabelScan()
+        scanTabLabels(node, maxDepth, scan)
+        return scan.reels && !scan.other
+    }
+
+    private fun scanTabLabels(node: AccessibilityNodeInfo, maxDepth: Int, scan: TabLabelScan) {
+        if (maxDepth <= 0) return
         for (i in 0 until node.childCount) {
             val child = try {
                 node.getChild(i)
             } catch (_: Exception) {
                 null
             } ?: continue
-            var found = isReelsTab(child)
-            if (!found) found = subtreeHasReelsLabel(child, maxDepth - 1)
+            val description = child.contentDescription?.toString()
+            if (description != null) {
+                if (description.equals("Reels", ignoreCase = true)) {
+                    scan.reels = true
+                } else if (labelMatches(description, OTHER_TAB_LABELS)) {
+                    scan.other = true
+                }
+            }
+            scanTabLabels(child, maxDepth - 1, scan)
             child.recycle()
-            if (found) return true
         }
-        return false
     }
 
     /**
@@ -202,8 +237,10 @@ object ReelsDetector {
         if (root == null) return false
         val node = findNodeByDescription(root, 0) { desc, text ->
             val s = desc ?: text ?: return@findNodeByDescription false
-            s.contains("Reproduzir", ignoreCase = true) ||
-                s.equals("Play", ignoreCase = true)
+            s.equals("Reproduzir", ignoreCase = true) ||
+                s.startsWith("Reproduzir ", ignoreCase = true) ||
+                s.equals("Play", ignoreCase = true) ||
+                s.startsWith("Play ", ignoreCase = true)
         }
         node?.recycle()
         return node != null
@@ -415,7 +452,7 @@ object ReelsDetector {
                 if (desc.equals("Reels", ignoreCase = true)) {
                     signals.reelsTabSelected = true
                 }
-                if (OTHER_TAB_LABELS.any { desc.equals(it, ignoreCase = true) }) {
+                if (labelMatches(desc, OTHER_TAB_LABELS)) {
                     signals.otherTabSelected = true
                 }
             }
@@ -428,6 +465,19 @@ object ReelsDetector {
             } ?: continue
             collectSignalsRecursive(child, signals, bounds, width, height, depth + 1)
             child.recycle()
+        }
+    }
+
+    /**
+     * Compara o rótulo com a lista por igualdade ou por prefixo: o
+     * Instagram acrescenta texto aos rótulos das abas ("Search and
+     * Explore", "Messages, 10 unread"), e a igualdade exata não os pegava.
+     */
+    private fun labelMatches(description: String, labels: Set<String>): Boolean {
+        return labels.any { label ->
+            description.equals(label, ignoreCase = true) ||
+                description.startsWith("$label ", ignoreCase = true) ||
+                description.startsWith("$label,", ignoreCase = true)
         }
     }
 

@@ -2,13 +2,17 @@ package com.jackdev085.bloqueadorinstagram
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -16,8 +20,10 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -42,6 +48,26 @@ import java.util.concurrent.TimeUnit
  *    ela confirma o visualizador pelos sinais positivos e pausa o vídeo
  *    assim que ele aparece, qualquer que seja a origem (aba Reels,
  *    story, feed ou grade do perfil).
+ *
+ * (v0.1.5) Correções do teste no aparelho (vídeo de teste):
+ * - A mensagem e o timer ficavam na tela inicial do Android depois de
+ *   sair do Instagram: a saída do primeiro plano só era verificada num
+ *   único instante (e, se a janela ativa estivesse ilegível naquele
+ *   momento, a sessão nunca terminava). Agora há uma reconferência
+ *   adiada após a troca de janela ([verifyLeaveRunnable]), um vigia a
+ *   cada 1 s ([foregroundWatchdog]) e o fim da sessão ao apagar a tela.
+ * - A mensagem aparecia ao abrir a aba Buscar (e outras): o toque ou a
+ *   seleção era aceito por qualquer nó que tivesse a aba Reels como
+ *   "parente". Agora só vale a própria aba Reels (ver
+ *   [ReelsDetector.isReelsTabNode]); o veto por outra aba também passou
+ *   a reconhecer rótulos com sufixo ("Search and Explore", "Messages,
+ *   10 unread").
+ * - O gesto de pausa nunca era enviado: faltava declarar
+ *   canPerformGestures na configuração do serviço. Além disso, a pausa
+ *   por nó não caía para o gesto quando o clique falhava, e o overlay
+ *   engolia o toque. Agora o overlay fica transparente ao toque só
+ *   durante o gesto, e a pausa é feita no máximo uma vez por bloqueio
+ *   (o toque no vídeo alterna pausa/reprodução).
  *
  * (v0.1.4) Regra do Jack: o bloqueio SÓ dispara quando o ícone do
  * Reels estiver ativado na barra inferior E o visualizador estiver de
@@ -88,6 +114,19 @@ class ReelsBlockerService : AccessibilityService() {
          * re-bloquear.
          */
         private const val RETURN_GRACE_MILLIS = 2000L
+
+        /**
+         * Vigia do primeiro plano: intervalo entre as checagens e quantas
+         * checagens seguidas "fora do Instagram" encerram a sessão.
+         */
+        private const val FOREGROUND_WATCHDOG_INTERVAL_MILLIS = 1000L
+        private const val FOREGROUND_AWAY_TICKS = 2
+
+        /** Espera antes de reconferir se o Instagram saiu do primeiro plano. */
+        private const val LEAVE_VERIFY_DELAY_MILLIS = 350L
+
+        /** Tentativas do gesto de pausa por bloqueio. */
+        private const val MAX_GESTURE_ATTEMPTS = 2
 
         /** Limiares da cor do timer: 1 min (amarelo) e 3 min (vermelho). */
         private const val TIMER_YELLOW_MILLIS = 60_000L
@@ -145,7 +184,19 @@ class ReelsBlockerService : AccessibilityService() {
      * Resetados em [triggerBlock] e em [goToInstagramHome].
      */
     private var surfaceTapAttempted = false
-    private var gestureRetried = false
+    private var gestureAttempts = 0
+    private var gestureInFlight = false
+
+    /**
+     * Verdadeiro depois que a pausa deste bloqueio foi feita (ou o vídeo
+     * já estava pausado): nada mais é enviado ao vídeo, porque o toque
+     * alterna pausa/reprodução e um segundo toque retomaria o vídeo.
+     */
+    private var pauseDone = false
+
+    /** Checagens seguidas em que o Instagram não estava em primeiro plano. */
+    private var awayTicks = 0
+    private var screenOffRegistered = false
 
     private val prefs: SharedPreferences by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -166,9 +217,58 @@ class ReelsBlockerService : AccessibilityService() {
         showBlockOverlay()
     }
 
+    /**
+     * Reconfere, um instante depois de uma troca de janela de outro app,
+     * se o Instagram realmente saiu da frente (a janela ativa pode estar
+     * ilegível no momento exato do evento).
+     */
+    private val verifyLeaveRunnable = Runnable {
+        if (isInstagramForeground && hasInstagramLeftForeground()) {
+            onInstagramBackground()
+        }
+    }
+
+    /**
+     * Vigia a cada 1 s enquanto o Instagram conta como em primeiro plano:
+     * se a janela ativa for de outro app (ou a tela estiver apagada) por
+     * [FOREGROUND_AWAY_TICKS] checagens seguidas, encerra a sessão — o que
+     * remove o timer e a mensagem de bloqueio. É a rede de segurança para
+     * quando o evento de troca de janela não chega ou chega num momento
+     * em que a janela ativa não dá para ler.
+     */
+    private val foregroundWatchdog = object : Runnable {
+        override fun run() {
+            if (!isInstagramForeground) return
+            val away = !isScreenInteractive() || hasInstagramLeftForeground()
+            awayTicks = if (away) awayTicks + 1 else 0
+            if (awayTicks >= FOREGROUND_AWAY_TICKS) {
+                onInstagramBackground()
+                return
+            }
+            handler.postDelayed(this, FOREGROUND_WATCHDOG_INTERVAL_MILLIS)
+        }
+    }
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                onInstagramBackground()
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        if (!screenOffRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenOffRegistered = true
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -187,17 +287,33 @@ class ReelsBlockerService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 if (pkg == INSTAGRAM_PACKAGE) {
-                    onInstagramForeground()
-                    checkForReelsThrottled()
-                } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    // Um evento de conteúdo do Instagram não prova que ele
+                    // está na frente (pode chegar com ele em segundo plano):
+                    // uma sessão nova só começa por troca de janela do
+                    // Instagram ou se a janela ativa for mesmo a dele.
+                    if (isInstagramForeground ||
+                        event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                        activeWindowPackage() == INSTAGRAM_PACKAGE
+                    ) {
+                        onInstagramForeground()
+                        checkForReelsThrottled()
+                    }
+                } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                    isInstagramForeground
+                ) {
                     // Nem toda mudança de janela significa que o Instagram
                     // saiu do primeiro plano: os próprios overlays do app,
                     // janelas de sistema e o teclado disparam esse evento
                     // com outro pacote enquanto o Instagram continua por
                     // baixo. Só zera a sessão se o pacote em primeiro
-                    // plano de fato mudou para outro app.
+                    // plano de fato mudou para outro app. Se a janela ativa
+                    // não puder ser lida agora (transição), reconfere logo
+                    // depois — o vigia de 1 s é a última rede de segurança.
                     if (hasInstagramLeftForeground()) {
                         onInstagramBackground()
+                    } else {
+                        handler.removeCallbacks(verifyLeaveRunnable)
+                        handler.postDelayed(verifyLeaveRunnable, LEAVE_VERIFY_DELAY_MILLIS)
                     }
                 }
             }
@@ -216,6 +332,15 @@ class ReelsBlockerService : AccessibilityService() {
         hideBlockOverlay()
         sessionStartMillis = 0L
         isInstagramForeground = false
+        handler.removeCallbacks(foregroundWatchdog)
+        handler.removeCallbacks(verifyLeaveRunnable)
+        if (screenOffRegistered) {
+            try {
+                unregisterReceiver(screenOffReceiver)
+            } catch (_: Exception) {
+            }
+            screenOffRegistered = false
+        }
     }
 
     // ---------- sessão do Instagram ----------
@@ -227,18 +352,27 @@ class ReelsBlockerService : AccessibilityService() {
             showTimer()
             handler.removeCallbacks(timerTick)
             handler.post(timerTick)
+            awayTicks = 0
+            handler.removeCallbacks(foregroundWatchdog)
+            handler.postDelayed(foregroundWatchdog, FOREGROUND_WATCHDOG_INTERVAL_MILLIS)
         }
     }
 
     private fun onInstagramBackground() {
-        if (!isInstagramForeground && sessionStartMillis == 0L) return
+        // Todas as operações são idempotentes: pode ser chamada de novo
+        // (tela apagando, vigia, troca de janela) sem efeito colateral.
         isInstagramForeground = false
         sessionStartMillis = 0L
         blockLatched = false
         surfaceTapAttempted = false
-        gestureRetried = false
+        gestureAttempts = 0
+        gestureInFlight = false
+        pauseDone = false
+        awayTicks = 0
         handler.removeCallbacks(timerTick)
         handler.removeCallbacks(showOverlayRunnable)
+        handler.removeCallbacks(foregroundWatchdog)
+        handler.removeCallbacks(verifyLeaveRunnable)
         hideTimer()
         hideBlockOverlay()
     }
@@ -251,21 +385,52 @@ class ReelsBlockerService : AccessibilityService() {
      * sessão continua.
      */
     private fun hasInstagramLeftForeground(): Boolean {
+        val activePkg = activeWindowPackage() ?: return false
+        return activePkg != INSTAGRAM_PACKAGE &&
+            activePkg != packageName &&
+            activePkg != SYSTEM_UI_PACKAGE &&
+            !isKeyboardPackage(activePkg)
+    }
+
+    /**
+     * Pacote da janela ativa. Sem a raiz da janela ativa (comum durante
+     * transições), procura entre as janelas interativas — isso exige
+     * flagRetrieveInteractiveWindows na configuração do serviço. Retorna
+     * null quando não dá para saber.
+     */
+    private fun activeWindowPackage(): String? {
         val root = try {
             rootInActiveWindow
         } catch (_: Exception) {
             null
-        } ?: return false
-        val activePkg = try {
-            root.packageName?.toString()
-        } finally {
-            root.recycle()
         }
-        return activePkg != null &&
-            activePkg != INSTAGRAM_PACKAGE &&
-            activePkg != packageName &&
-            activePkg != SYSTEM_UI_PACKAGE &&
-            !isKeyboardPackage(activePkg)
+        if (root != null) {
+            return try {
+                root.packageName?.toString()
+            } finally {
+                root.recycle()
+            }
+        }
+        return try {
+            for (window in windows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                if (!window.isActive && !window.isFocused) continue
+                val windowRoot = window.root ?: continue
+                return try {
+                    windowRoot.packageName?.toString()
+                } finally {
+                    windowRoot.recycle()
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return power.isInteractive
     }
 
     private fun isKeyboardPackage(pkg: String): Boolean {
@@ -383,7 +548,9 @@ class ReelsBlockerService : AccessibilityService() {
         if (blockLatched) return
         blockLatched = true
         surfaceTapAttempted = false
-        gestureRetried = false
+        gestureAttempts = 0
+        gestureInFlight = false
+        pauseDone = false
         pauseReelsVideo(root, viewerConfirmed = false)
         handler.removeCallbacks(showOverlayRunnable)
         handler.postDelayed(showOverlayRunnable, BLOCK_OVERLAY_DELAY_MILLIS)
@@ -392,57 +559,73 @@ class ReelsBlockerService : AccessibilityService() {
     /**
      * Pausa o vídeo do Reels. Só tenta pausar quando o visualizador está
      * confirmado aberto (parâmetro ou checagem aqui) — nunca no feed, para
-     * não tocar num vídeo do feed por engano. Ordem das tentativas:
+     * não tocar num vídeo do feed por engano. O toque no vídeo ALTERNA
+     * pausa e reprodução, então a pausa é feita no máximo uma vez por
+     * bloqueio: depois que uma tentativa dá certo ([pauseDone]), nada mais
+     * é enviado. Ordem das tentativas:
      *
      * 1. Botão explícito de pausa do Instagram ("Pausar"), se existir —
      *    seguro, só existe enquanto o vídeo está tocando.
-     * 2. Um único clique na superfície do vídeo (alterna pausa e
-     *    reprodução, por isso só uma vez por bloqueio).
-     * 3. Fallback: gesto no centro da tela, com callback — se for
-     *    cancelado, agenda uma nova checagem. Só enquanto o overlay
-     *    ainda não subiu (depois disso o gesto bateria no overlay, não
-     *    no vídeo; as ações por nó continuam funcionando).
+     * 2. Um único clique na superfície do vídeo. Só vale se o Android
+     *    confirmar que a ação foi realizada; se não, cai para o gesto.
+     * 3. Fallback: toque no centro da tela por gesto (exige
+     *    canPerformGestures na configuração do serviço). O overlay de
+     *    bloqueio fica transparente ao toque só durante o gesto. Até
+     *    [MAX_GESTURE_ATTEMPTS] tentativas, se o gesto for cancelado.
      */
     private fun pauseReelsVideo(root: AccessibilityNodeInfo?, viewerConfirmed: Boolean) {
-        if (root == null) return
+        if (root == null || pauseDone) return
         val isReels = viewerConfirmed || ReelsDetector.isReelsScreen(root)
         if (!isReels) return
-        if (ReelsDetector.isVideoPaused(root)) return
+        if (ReelsDetector.isVideoPaused(root)) {
+            pauseDone = true
+            return
+        }
 
         val pauseButton = ReelsDetector.findPauseButton(root)
         if (pauseButton != null) {
-            try {
+            val clicked = try {
                 pauseButton.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             } catch (_: Exception) {
+                false
             } finally {
                 pauseButton.recycle()
             }
-            return
+            if (clicked) {
+                pauseDone = true
+                return
+            }
         }
 
         if (!surfaceTapAttempted) {
             surfaceTapAttempted = true
             val surface = ReelsDetector.findVideoSurface(root)
             if (surface != null) {
-                try {
+                val clicked = try {
                     surface.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 } catch (_: Exception) {
+                    false
                 } finally {
                     surface.recycle()
                 }
-                return
+                if (clicked) {
+                    pauseDone = true
+                    return
+                }
             }
         }
 
-        if (blockView == null) {
-            dispatchPauseGesture()
-        }
+        dispatchPauseGesture()
     }
 
-    /** Gesto de pausa no centro da tela, com callback e uma nova tentativa. */
+    /**
+     * Gesto de pausa no centro da tela, com callback. Só um gesto por vez
+     * ([gestureInFlight]) — dois toques seguidos pausariam e retomariam o
+     * vídeo. Se for cancelado, tenta de novo até [MAX_GESTURE_ATTEMPTS].
+     */
     private fun dispatchPauseGesture() {
-        if (gestureRetried) return
-        gestureRetried = true
+        if (gestureInFlight || gestureAttempts >= MAX_GESTURE_ATTEMPTS) return
+        gestureAttempts++
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels / 2f
         val y = metrics.heightPixels / 2f
@@ -451,16 +634,47 @@ class ReelsBlockerService : AccessibilityService() {
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                // Gesto despachado — nada a fazer.
+                gestureInFlight = false
+                pauseDone = true
+                setBlockOverlayTouchable(true)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 // O gesto foi cancelado (ex.: outra interação no caminho):
-                // faz uma nova checagem, que tenta a pausa por nó de novo.
+                // nova checagem, que tenta de novo se ainda houver tentativas.
+                gestureInFlight = false
+                setBlockOverlayTouchable(true)
                 handler.postDelayed({ checkForReelsNow() }, 300)
             }
         }
-        dispatchGesture(gesture, callback, handler)
+        // O overlay de bloqueio cobre a tela e engoliria o toque: fica
+        // transparente ao toque só enquanto o gesto está em andamento.
+        gestureInFlight = true
+        setBlockOverlayTouchable(false)
+        val dispatched = try {
+            dispatchGesture(gesture, callback, handler)
+        } catch (_: Exception) {
+            false
+        }
+        if (!dispatched) {
+            gestureInFlight = false
+            setBlockOverlayTouchable(true)
+        }
+    }
+
+    /** Liga/desliga a captura de toques do overlay de bloqueio (se estiver na tela). */
+    private fun setBlockOverlayTouchable(touchable: Boolean) {
+        val view = blockView ?: return
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = if (touchable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        try {
+            windowManager?.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
     }
 
     // ---------- retorno à página inicial do Instagram ----------
@@ -495,7 +709,9 @@ class ReelsBlockerService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_BACK)
         }
         surfaceTapAttempted = false
-        gestureRetried = false
+        gestureAttempts = 0
+        gestureInFlight = false
+        pauseDone = false
         hideBlockOverlay()
     }
 

@@ -9,11 +9,18 @@
   typeViewClicked e typeViewSelected são para o bloqueio instantâneo: quando o
   usuário toca na aba Reels (ou ela é selecionada), o bloqueio dispara na hora,
   antes de a tela terminar de abrir.
+  canPerformGestures: sem esta declaração o Android ignora dispatchGesture(),
+  que é o último recurso para pausar o vídeo (toque no centro da tela).
+  flagRetrieveInteractiveWindows: sem ela a lista de janelas (windows) vem
+  vazia, e o serviço não consegue conferir qual app está na frente quando a
+  janela ativa não pode ser lida (usado para remover o timer e a mensagem
+  quando o usuário sai do Instagram).
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewSelected"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="100" />

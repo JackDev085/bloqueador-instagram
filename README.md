@@ -95,13 +95,18 @@ pela aba "Reels".
    - **Exibir sobre outros apps:** permita quando o app pedir. É ela que
      mostra o timer no topo. Sem ela, o bloqueio continua funcionando,
      mas o timer não aparece.
+   - **Android 13 ou mais novo, APK instalado fora da Play Store:** se o
+     botão do serviço de acessibilidade estiver cinza ou aparecer
+     "configuração restrita", vá em Configurações → Apps → Bloqueador
+     Instagram → ⋮ (três pontinhos) → **Permitir configurações
+     restritas** e volte para ativar o serviço.
 4. Pronto: abra o Instagram e toque num Reels para testar.
 
 ## Permissões e por que cada uma é pedida
 
 | Permissão | Para quê |
 |---|---|
-| Serviço de acessibilidade | Detectar quando o Instagram está em primeiro plano e quando a tela de Reels está aberta. Sem ele, nada funciona. |
+| Serviço de acessibilidade | Detectar quando o Instagram está em primeiro plano e quando a tela de Reels está aberta. Sem ele, nada funciona. O serviço também declara a capacidade de "realizar gestos" (`canPerformGestures`), usada só como último recurso para pausar o vídeo com um toque no centro da tela, e de ler a lista de janelas, para saber se o Instagram ainda está na frente. |
 | Exibir sobre outros apps (`SYSTEM_ALERT_WINDOW`) | Mostrar o timer da sessão no topo da tela enquanto o Instagram está aberto. |
 | Internet (`INTERNET`) | Só para o botão "Buscar atualizações" consultar a última release no GitHub. Nada mais no app usa internet. |
 | Instalar apps desconhecidos (`REQUEST_INSTALL_PACKAGES`) | Instalar o APK baixado pelo botão "Buscar atualizações". O Android pede a confirmação na hora de instalar. |
@@ -187,16 +192,45 @@ O app não pede acesso a arquivos, a contatos nem a notificações.
   otimizações agressivas de bateria; se o bloqueio parar de funcionar,
   confira na tela do app se o serviço continua ativo.
 
+## Novidades da v0.1.5
+
+Correções a partir de um vídeo de teste no aparelho:
+
+- **A mensagem e o timer não ficam mais na tela inicial do Android.** Antes,
+  se você saísse do Instagram enquanto a mensagem de bloqueio estava na
+  tela, o overlay e o contador continuavam por cima do launcher. Agora a
+  saída do Instagram é reconferida logo depois da troca de janela, por um
+  vigia a cada 1 s e quando a tela apaga.
+- **A mensagem não aparece mais ao abrir a aba Buscar** (nem outras abas).
+  O toque/seleção só conta se for na própria aba Reels, e o veto por outra
+  aba passou a reconhecer rótulos longos como "Search and Explore" e
+  "Messages, 10 unread" (a aba de mensagens com contador de não lidas era
+  a causa provável do falso positivo na caixa de entrada).
+- **A pausa do vídeo ficou mais confiável.** O gesto de toque estava
+  desligado por falta da declaração `canPerformGestures` no serviço; a pausa
+  por nó agora cai para o gesto quando o clique não é aceito; o overlay deixa
+  o toque passar só durante o gesto; e a pausa acontece no máximo uma vez
+  por bloqueio, porque o toque no vídeo alterna pausa/reprodução.
+- **Compilação automática.** O workflow `.github/workflows/build.yml`
+  compila o APK de debug a cada push e o disponibiliza em Actions →
+  execução → Artifacts.
+
 ## Compilar do zero
 
 Pré-requisitos: JDK 17, Android SDK (API 34, build-tools 34.0.0) e
 Gradle 8.5.
 
 ```bash
-./gradlew assembleDebug
+gradle assembleDebug
 ```
 
 O APK sai em `app/build/outputs/apk/debug/app-debug.apk`.
+
+Observação: o repositório não inclui o `gradle/wrapper/gradle-wrapper.jar`,
+então `./gradlew` não roda até ele ser gerado. Rode `gradle wrapper
+--gradle-version 8.5` uma vez (com o Gradle instalado) e faça commit do
+`gradle-wrapper.jar`, ou abra o projeto no Android Studio, que faz isso.
+Sem nada disso, o workflow do GitHub Actions compila o APK por você.
 
 ## Stack
 
